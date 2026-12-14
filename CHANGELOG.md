@@ -1,3 +1,10 @@
+# [2.9.0](https://github.com/ehncraft/oauth-spa-kit/compare/v2.8.1...v2.9.0) (2026-12-14)
+
+
+### Features
+
+* pluggable remote signer for client assertions and DPoP key pairs ([#44](https://github.com/ehncraft/oauth-spa-kit/issues/44)) ([c493c3f](https://github.com/ehncraft/oauth-spa-kit/commit/c493c3f2329e79e4ba34cf97e98d8869ed255d41)), closes [#25](https://github.com/ehncraft/oauth-spa-kit/issues/25)
+
 ## [2.8.1](https://github.com/ehncraft/oauth-spa-kit/compare/v2.8.0...v2.8.1) (2026-12-14)
 
 
