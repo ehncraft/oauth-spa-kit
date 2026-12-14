@@ -13,28 +13,19 @@ export interface OidcDiscoveryDocument {
   require_pushed_authorization_requests?: boolean;
 }
 
-import type { JwtAlgorithm } from "./jwt.js";
+import type { JwtAlgorithm, RemoteSigner } from "./jwt.js";
+import type { DpopKeyProvider } from "./dpop.js";
 
-/**
- * Confidential-client authentication to the token endpoint, via a signed
- * JWT assertion (RFC 7523 `private_key_jwt`) -- never a shared
- * `client_secret`. This kit is built for FAPI 2.0 Security Profile and FIPS
- * 140 compliance, both of which rule out shared-secret client
- * authentication entirely: a `client_secret` is a long-lived bearer value
- * that has to be transmitted and stored, where a private key signs an
- * assertion without ever leaving this server.
- */
-export interface ClientAuthentication {
+interface ClientAuthenticationCommon {
   method: "private_key_jwt";
-  /** Non-extractable if generated via `crypto.subtle.generateKey`; imported keys should be non-extractable too. */
-  privateKey: CryptoKey;
-  /** `kid` header claim, if your JWKS exposes more than one key. */
   keyId?: string;
-  /** PS256 (RSA-PSS) or ES256 (ECDSA P-256) only -- see jwt.ts for why RS256 is excluded. Defaults to "ES256". */
   alg?: JwtAlgorithm;
-  /** Assertion validity window. Keep short -- this is a bearer credential for its lifetime. Defaults to 60s. */
   assertionLifetimeSeconds?: number;
 }
+
+export type ClientAuthentication =
+  | (ClientAuthenticationCommon & { privateKey: CryptoKey })
+  | (ClientAuthenticationCommon & { sign: RemoteSigner });
 
 export interface OAuthClientConfig {
   /** Issuer base URL. Used for discovery unless `discoveryDocument` is provided directly. */
@@ -53,6 +44,7 @@ export interface OAuthClientConfig {
    * authorization server does not support DPoP at all.
    */
   dpop?: boolean;
+  dpopKeyProvider?: DpopKeyProvider;
   /**
    * RFC 9126 Pushed Authorization Requests. **Defaults to `true`** --
    * required by FAPI 2.0. Set explicitly to `false` only if your

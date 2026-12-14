@@ -31,23 +31,24 @@ function importParams(alg: JwtAlgorithm): RsaHashedImportParams | EcKeyImportPar
   }
 }
 
-export interface SignJwtArgs {
+export type RemoteSigner = (data: Uint8Array) => Promise<Uint8Array>;
+
+export type SignJwtArgs = {
   /** Merged over `{ alg, typ: "JWT" }` -- pass `typ`/`kid`/`jwk` etc. here to override or extend. */
   header?: Record<string, unknown>;
   payload: Record<string, unknown>;
-  privateKey: CryptoKey;
   alg: JwtAlgorithm;
-}
+} & ({ privateKey: CryptoKey } | { sign: RemoteSigner });
 
-export async function signJwt({ header = {}, payload, privateKey, alg }: SignJwtArgs): Promise<string> {
+export async function signJwt(args: SignJwtArgs): Promise<string> {
+  const { header = {}, payload, alg } = args;
   const fullHeader = { alg, typ: "JWT", ...header };
   const signingInput = `${base64UrlEncodeJson(fullHeader)}.${base64UrlEncodeJson(payload)}`;
-  const signature = await globalThis.crypto.subtle.sign(
-    signVerifyParams(alg),
-    privateKey,
-    new TextEncoder().encode(signingInput),
-  );
-  return `${signingInput}.${base64UrlEncode(new Uint8Array(signature))}`;
+  const data = new TextEncoder().encode(signingInput);
+  const signature = "privateKey" in args
+    ? new Uint8Array(await globalThis.crypto.subtle.sign(signVerifyParams(alg), args.privateKey, data))
+    : await args.sign(data);
+  return `${signingInput}.${base64UrlEncode(signature)}`;
 }
 
 export interface Jwks {

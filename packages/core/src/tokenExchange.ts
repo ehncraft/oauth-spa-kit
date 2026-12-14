@@ -126,7 +126,7 @@ export async function exchangeAuthorizationCode(args: ExchangeAuthorizationCodeA
 
   const dpopKeyPair = args.config.dpop === false
     ? undefined
-    : args.dpopKeyPair ?? await generateDpopKeyPair();
+    : args.dpopKeyPair ?? await generateDpopKeyPair(args.config.dpopKeyProvider);
 
   const response = await postToken({ tokenEndpoint: args.tokenEndpoint, buildParams, dpopKeyPair, fetchImpl });
   return toTokenSet(response);
@@ -175,7 +175,7 @@ export async function exchangeRefreshToken(args: ExchangeRefreshTokenArgs): Prom
 
   const dpopKeyPair = args.config.dpop === false
     ? undefined
-    : args.dpopKeyPair ?? await generateDpopKeyPair();
+    : args.dpopKeyPair ?? await generateDpopKeyPair(args.config.dpopKeyProvider);
 
   const response = await postToken({ tokenEndpoint: args.tokenEndpoint, buildParams, dpopKeyPair, fetchImpl });
   const tokenSet = toTokenSet(response);

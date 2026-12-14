@@ -133,6 +133,60 @@ await deleteStoredSession(request, config.session); // no-op if no store is conf
 headers.append("Set-Cookie", clearSessionHeader(config.session));
 ```
 
+## Remote signing (Vault/KMS/HSM), instead of holding a private key in-process
+
+Both the client-assertion key and the per-session DPoP key pair can be backed by a remote signer
+instead of a `CryptoKey` living in this process. For `clientAuthentication`, pass `sign` instead
+of `privateKey`:
+
+```ts
+const config: OAuthHandlersConfig = {
+  oauth: {
+    authority: "https://idp.example.com",
+    clientId: "spa-kit-demo",
+    clientAuthentication: {
+      method: "private_key_jwt",
+      sign: (data) => vault.sign("client-assertion-key", data),
+    },
+    redirectUri: "https://app.example.com/auth/callback",
+    scope: "openid profile offline_access",
+  },
+  session: { password: process.env.OAUTH_SESSION_PASSWORD! },
+};
+```
+
+`sign` must return the same raw signature format `crypto.subtle.sign` would for the configured
+`alg` -- for ES256 that's raw IEEE P1363 `r||s` (64 bytes), not DER, which is a common mismatch
+when wiring an existing KMS integration that defaults to DER.
+
+For the ephemeral per-session DPoP key pair, provide a `DpopKeyProvider` instead -- a `generate`
+that mints a new key pair remotely and returns its public half plus an opaque reference, and a
+`sign` that signs against that reference later (on refresh, and on every DPoP-protected resource
+call):
+
+```ts
+import type { DpopKeyProvider } from "@oauth-spa-kit/core";
+
+const dpopKeyProvider: DpopKeyProvider = {
+  async generate() {
+    const { publicKey, keyRef } = await vault.generateEcKey();
+    return { publicKey, keyRef };
+  },
+  async sign(keyRef, data) {
+    return vault.sign(keyRef, data);
+  },
+};
+
+const config: OAuthHandlersConfig = {
+  oauth: { /* ... */, dpopKeyProvider },
+  session: { password: process.env.OAUTH_SESSION_PASSWORD! },
+};
+```
+
+The serialized session carries only the public JWK and the opaque `keyRef`, never a private key --
+`importDpopKeyPair` needs the same `dpopKeyProvider` passed back in on every later call to
+re-resolve a usable signer for that reference.
+
 ## AuthZEN (externalized authorization)
 
 Once a request is authenticated, [`evaluateAccess`](https://openid.net/specs/authorization-api-1_0-01.html)

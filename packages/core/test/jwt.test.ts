@@ -118,6 +118,27 @@ describe("signJwt / verifyJwt", () => {
     ).rejects.toThrow(/nonce/);
   });
 
+  it("signs via a remote signer, producing a token that verifies the same as a local CryptoKey would", async () => {
+    const { publicKey, privateKey } = await generateEs256KeyPair();
+    const remoteSign = async (data: Uint8Array) =>
+      new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, privateKey, data));
+
+    const token = await signJwt({
+      header: { kid: "k1" },
+      payload: { iss: "https://issuer.example", aud: "client-1", sub: "user-1", exp: Math.floor(Date.now() / 1000) + 60 },
+      sign: remoteSign,
+      alg: "ES256",
+    });
+
+    const { payload } = await verifyJwt({
+      token,
+      jwks: await jwksFor(publicKey, "k1"),
+      expectedIssuer: "https://issuer.example",
+      expectedAudience: "client-1",
+    });
+    expect(payload.sub).toBe("user-1");
+  });
+
   it("rejects unsupported algorithms (e.g. RS256, HS256)", async () => {
     const { publicKey } = await generateEs256KeyPair();
     // Hand-construct a header claiming RS256 -- verifyJwt must reject before ever touching the signature.

@@ -1,36 +1,31 @@
 import { base64UrlEncode } from "./base64url.js";
-import { signJwt } from "./jwt.js";
+import { OAuthError } from "./errors.js";
+import { signJwt, type RemoteSigner } from "./jwt.js";
 import { generateRandomString } from "./pkce.js";
 
-/**
- * DPoP (RFC 9449) -- sender-constrained tokens. Required by default in this
- * kit (FAPI 2.0 requires DPoP or mTLS for confidential clients; DPoP is the
- * one that doesn't need a client-certificate PKI). Every token request/use
- * is bound to a private key.
- *
- * Keys are generated **extractable**: in the original in-browser design for
- * this kit, non-extractable was the point (an XSS payload executing as the
- * page couldn't exfiltrate the key even with full JS execution). Once
- * everything moved server-side for the BFF pattern, key generation happens
- * in this process, not in a browser tab an attacker's script can run in --
- * the actual risk here is a compromised session store, which encrypting the
- * exported key at rest (via the same AES-256-GCM sealing already used for
- * the session cookie) already covers. Extractability is required in
- * practice anyway: a DPoP-bound refresh token must be renewed with the
- * *same* key that obtained it, and a `CryptoKey` object cannot itself
- * survive across stateless HTTP requests -- only its exported JWK can.
- *
- * This mirrors the server-side verification already done by
- * apisix/custom-plugins/apisix/plugins/dpop-verify.lua in this workspace's
- * rd-infra-lab gateway -- same RFC, opposite end of the connection.
- */
-
-export interface DpopKeyPair {
+export interface LocalDpopKeyPair {
   publicKey: CryptoKey;
   privateKey: CryptoKey;
 }
 
-export async function generateDpopKeyPair(): Promise<DpopKeyPair> {
+export interface RemoteDpopKeyPair {
+  publicKey: CryptoKey;
+  keyRef: string;
+  sign: RemoteSigner;
+}
+
+export type DpopKeyPair = LocalDpopKeyPair | RemoteDpopKeyPair;
+
+export interface DpopKeyProvider {
+  generate(): Promise<{ publicKey: CryptoKey; keyRef: string }>;
+  sign(keyRef: string, data: Uint8Array): Promise<Uint8Array>;
+}
+
+export async function generateDpopKeyPair(provider?: DpopKeyProvider): Promise<DpopKeyPair> {
+  if (provider) {
+    const { publicKey, keyRef } = await provider.generate();
+    return { publicKey, keyRef, sign: (data) => provider.sign(keyRef, data) };
+  }
   const { publicKey, privateKey } = await globalThis.crypto.subtle.generateKey(
     { name: "ECDSA", namedCurve: "P-256" },
     /* extractable */ true,
@@ -39,27 +34,33 @@ export async function generateDpopKeyPair(): Promise<DpopKeyPair> {
   return { publicKey, privateKey };
 }
 
-export interface SerializedDpopKeyPair {
-  privateJwk: JsonWebKey;
-  publicJwk: JsonWebKey;
-}
+export type SerializedDpopKeyPair =
+  | { publicJwk: JsonWebKey; privateJwk: JsonWebKey }
+  | { publicJwk: JsonWebKey; keyRef: string };
 
-/** For persisting a key pair across requests (PKCE cookie during the redirect, session cookie thereafter) -- see the module comment for why extractability is unavoidable here. */
 export async function exportDpopKeyPair(keyPair: DpopKeyPair): Promise<SerializedDpopKeyPair> {
-  const [privateJwk, publicJwk] = await Promise.all([
-    globalThis.crypto.subtle.exportKey("jwk", keyPair.privateKey),
-    globalThis.crypto.subtle.exportKey("jwk", keyPair.publicKey),
-  ]);
-  return { privateJwk, publicJwk };
+  const publicJwk = await globalThis.crypto.subtle.exportKey("jwk", keyPair.publicKey);
+  if ("privateKey" in keyPair) {
+    const privateJwk = await globalThis.crypto.subtle.exportKey("jwk", keyPair.privateKey);
+    return { publicJwk, privateJwk };
+  }
+  return { publicJwk, keyRef: keyPair.keyRef };
 }
 
-export async function importDpopKeyPair(serialized: SerializedDpopKeyPair): Promise<DpopKeyPair> {
+export async function importDpopKeyPair(serialized: SerializedDpopKeyPair, provider?: DpopKeyProvider): Promise<DpopKeyPair> {
   const params: EcKeyImportParams = { name: "ECDSA", namedCurve: "P-256" };
-  const [privateKey, publicKey] = await Promise.all([
-    globalThis.crypto.subtle.importKey("jwk", serialized.privateJwk, params, true, ["sign"]),
-    globalThis.crypto.subtle.importKey("jwk", serialized.publicJwk, params, true, ["verify"]),
-  ]);
-  return { privateKey, publicKey };
+  const publicKey = await globalThis.crypto.subtle.importKey("jwk", serialized.publicJwk, params, true, ["verify"]);
+
+  if ("keyRef" in serialized) {
+    if (!provider) {
+      throw new OAuthError(`Session carries a remote DPoP key reference ("${serialized.keyRef}") but no dpopKeyProvider is configured`);
+    }
+    const keyRef = serialized.keyRef;
+    return { publicKey, keyRef, sign: (data) => provider.sign(keyRef, data) };
+  }
+
+  const privateKey = await globalThis.crypto.subtle.importKey("jwk", serialized.privateJwk, params, true, ["sign"]);
+  return { publicKey, privateKey };
 }
 
 function publicJwkClaims(jwk: JsonWebKey): JsonWebKey {
@@ -114,10 +115,8 @@ export async function createDpopProof({
   }
 
   const publicJwk = publicJwkClaims(await globalThis.crypto.subtle.exportKey("jwk", keyPair.publicKey));
-  return signJwt({
-    header: { typ: "dpop+jwt", jwk: publicJwk },
-    payload,
-    privateKey: keyPair.privateKey,
-    alg: "ES256",
-  });
+  const header = { typ: "dpop+jwt", jwk: publicJwk };
+  return "privateKey" in keyPair
+    ? signJwt({ header, payload, alg: "ES256", privateKey: keyPair.privateKey })
+    : signJwt({ header, payload, alg: "ES256", sign: keyPair.sign });
 }

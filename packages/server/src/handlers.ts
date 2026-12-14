@@ -87,7 +87,7 @@ async function refreshStoredSession(
   config: OAuthHandlersConfig,
 ): Promise<RefreshResult> {
   const discovery = await resolveDiscovery(config);
-  const dpopKeyPair = session.dpopKeyPair ? await importDpopKeyPair(session.dpopKeyPair) : undefined;
+  const dpopKeyPair = session.dpopKeyPair ? await importDpopKeyPair(session.dpopKeyPair, config.oauth.dpopKeyProvider) : undefined;
   session.tokens = await exchangeRefreshToken({
     config: config.oauth,
     tokenEndpoint: discovery.token_endpoint,
@@ -111,7 +111,7 @@ export function createLoginHandler(config: OAuthHandlersConfig) {
     // the same key has to exist before the (pushed) authorization request
     // goes out, and gets carried through the PKCE cookie to the callback.
     const dpopEnabled = config.oauth.dpop !== false;
-    const dpopKeyPair = dpopEnabled ? await generateDpopKeyPair() : undefined;
+    const dpopKeyPair = dpopEnabled ? await generateDpopKeyPair(config.oauth.dpopKeyProvider) : undefined;
 
     const authParams: Record<string, string> = {
       response_type: "code",
@@ -209,7 +209,7 @@ export function createCallbackHandler(config: OAuthHandlersConfig) {
     }
 
     const discovery = await resolveDiscovery(config);
-    const dpopKeyPair = pkce.dpopKeyPair ? await importDpopKeyPair(pkce.dpopKeyPair) : undefined;
+    const dpopKeyPair = pkce.dpopKeyPair ? await importDpopKeyPair(pkce.dpopKeyPair, config.oauth.dpopKeyProvider) : undefined;
 
     // Token exchange and id_token verification talk to the IdP and to
     // untrusted-until-verified JWT parsing -- both are expected to fail
@@ -397,7 +397,7 @@ export async function getUserInfo(
   }
   const userinfoEndpoint = discovery.userinfo_endpoint;
 
-  const dpopKeyPair = session.dpopKeyPair ? await importDpopKeyPair(session.dpopKeyPair) : undefined;
+  const dpopKeyPair = session.dpopKeyPair ? await importDpopKeyPair(session.dpopKeyPair, config.oauth.dpopKeyProvider) : undefined;
   const accessToken = auth.header.slice(auth.header.indexOf(" ") + 1);
   const fetchImpl = config.fetchImpl ?? fetch;
 

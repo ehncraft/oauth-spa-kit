@@ -1,8 +1,10 @@
 import type { H3Event } from "h3";
 import { getRequestURL } from "h3";
 import type { OAuthHandlersConfig, SessionStore } from "@oauth-spa-kit/server";
+import type { ClientAuthentication } from "@oauth-spa-kit/core";
 import { importClientAssertionPrivateKey } from "@oauth-spa-kit/core";
 import { useRuntimeConfig, useStorage } from "#imports";
+import { resolveClientAssertionSigner, resolveDpopKeyProvider } from "./signerRegistry";
 
 /**
  * Adapts a named Nitro storage mount (`nitro.storage[mountName]` in `nuxt.config.ts` -- Redis,
@@ -55,9 +57,28 @@ export async function resolveHandlersConfig(event: H3Event): Promise<OAuthHandle
     throw new Error("oauthSpaKit.session.password is not set -- set NUXT_OAUTH_SPA_KIT_SESSION_PASSWORD or runtimeConfig.oauthSpaKit.session.password.");
   }
 
-  const { clientAuthentication, redirectUri, postLogoutRedirectUri, ...oauthRest } = config.oauth;
-  if (!cachedPrivateKey) {
-    cachedPrivateKey = importClientAssertionPrivateKey(clientAuthentication.privateKeyJwk, clientAuthentication.alg ?? "ES256");
+  const { clientAuthentication, redirectUri, postLogoutRedirectUri, dpopKeyProviderName, ...oauthRest } = config.oauth;
+
+  async function resolveClientAuthentication(): Promise<ClientAuthentication> {
+    if ("signerName" in clientAuthentication) {
+      return {
+        method: "private_key_jwt",
+        sign: resolveClientAssertionSigner(clientAuthentication.signerName),
+        keyId: clientAuthentication.keyId,
+        alg: clientAuthentication.alg,
+        assertionLifetimeSeconds: clientAuthentication.assertionLifetimeSeconds,
+      };
+    }
+    if (!cachedPrivateKey) {
+      cachedPrivateKey = importClientAssertionPrivateKey(clientAuthentication.privateKeyJwk, clientAuthentication.alg ?? "ES256");
+    }
+    return {
+      method: "private_key_jwt",
+      privateKey: await cachedPrivateKey,
+      keyId: clientAuthentication.keyId,
+      alg: clientAuthentication.alg,
+      assertionLifetimeSeconds: clientAuthentication.assertionLifetimeSeconds,
+    };
   }
 
   // Neither URI is baked into the running server's config by default: a BFF
@@ -81,13 +102,8 @@ export async function resolveHandlersConfig(event: H3Event): Promise<OAuthHandle
       ...oauthRest,
       redirectUri: redirectUri ?? `${origin}/auth/callback`,
       postLogoutRedirectUri: postLogoutRedirectUri ?? origin,
-      clientAuthentication: {
-        method: "private_key_jwt",
-        privateKey: await cachedPrivateKey,
-        keyId: clientAuthentication.keyId,
-        alg: clientAuthentication.alg,
-        assertionLifetimeSeconds: clientAuthentication.assertionLifetimeSeconds,
-      },
+      clientAuthentication: await resolveClientAuthentication(),
+      dpopKeyProvider: dpopKeyProviderName ? resolveDpopKeyProvider(dpopKeyProviderName) : undefined,
     },
   };
 }

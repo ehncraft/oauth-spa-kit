@@ -40,20 +40,20 @@ export async function buildClientAssertionParams(
 ): Promise<Record<string, string>> {
   const now = Math.floor(Date.now() / 1000);
   const lifetimeSeconds = clientAuth.assertionLifetimeSeconds ?? 60;
+  const header = { typ: "client-authentication+jwt", ...(clientAuth.keyId ? { kid: clientAuth.keyId } : {}) };
+  const payload = {
+    iss: clientId,
+    sub: clientId,
+    aud: audience,
+    jti: generateRandomString(16),
+    iat: now,
+    exp: now + lifetimeSeconds,
+  };
+  const alg = clientAuth.alg ?? "ES256";
 
-  const assertion = await signJwt({
-    header: { typ: "client-authentication+jwt", ...(clientAuth.keyId ? { kid: clientAuth.keyId } : {}) },
-    payload: {
-      iss: clientId,
-      sub: clientId,
-      aud: audience,
-      jti: generateRandomString(16),
-      iat: now,
-      exp: now + lifetimeSeconds,
-    },
-    privateKey: clientAuth.privateKey,
-    alg: clientAuth.alg ?? "ES256",
-  });
+  const assertion = "privateKey" in clientAuth
+    ? await signJwt({ header, payload, alg, privateKey: clientAuth.privateKey })
+    : await signJwt({ header, payload, alg, sign: clientAuth.sign });
 
   return {
     client_assertion_type: "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",

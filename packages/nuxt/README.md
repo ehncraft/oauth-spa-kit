@@ -85,6 +85,47 @@ export default defineNuxtConfig({
 
 Omit `storageMount` to keep the default fully-in-cookie behavior -- nothing else to configure.
 
+## Remote signing (Vault/KMS/HSM), instead of holding a private key in-process
+
+Like `session.storageMount` above, a `sign` callback or a `DpopKeyProvider` can't flow through
+Nitro's JSON-serializable `runtimeConfig` -- register them by name from your own Nitro plugin
+instead, and reference that name from `nuxt.config.ts`:
+
+```ts
+// server/plugins/vault-signing.ts
+export default defineNitroPlugin(() => {
+  registerClientAssertionSigner("vault", (data) => vault.sign("client-assertion-key", data));
+
+  registerDpopKeyProvider("vault", {
+    async generate() {
+      const { publicKey, keyRef } = await vault.generateEcKey();
+      return { publicKey, keyRef };
+    },
+    async sign(keyRef, data) {
+      return vault.sign(keyRef, data);
+    },
+  });
+});
+```
+
+```ts
+// nuxt.config.ts
+export default defineNuxtConfig({
+  modules: ["@oauth-spa-kit/nuxt"],
+  oauthSpaKit: {
+    oauth: {
+      clientAuthentication: { method: "private_key_jwt", signerName: "vault" },
+      dpopKeyProviderName: "vault",
+    },
+  },
+});
+```
+
+`registerClientAssertionSigner`/`registerDpopKeyProvider` are auto-imported server-side, same as
+`resolveHandlersConfig` below. `sign` must return the same raw signature format
+`crypto.subtle.sign` would for the configured `alg` -- for ES256 that's raw IEEE P1363 `r||s`,
+not DER, a common mismatch when wiring an existing KMS integration.
+
 ## Usage
 
 ```vue

@@ -4,6 +4,7 @@ import {
   computeJwkThumbprint,
   importDpopKeyPair,
   signJwt,
+  type DpopKeyProvider,
   type OidcDiscoveryDocument,
 } from "@oauth-spa-kit/core";
 import {
@@ -188,6 +189,51 @@ async function setup(
   };
 
   return { config, fetchImpl, getCapturedDpopJkt };
+}
+
+function createMemoryDpopKeyProvider(): DpopKeyProvider & { size: () => number } {
+  const keys = new Map<string, CryptoKey>();
+  let counter = 0;
+  return {
+    async generate() {
+      const { publicKey, privateKey } = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+      const keyRef = `vault-key-${++counter}`;
+      keys.set(keyRef, privateKey);
+      return { publicKey, keyRef };
+    },
+    async sign(keyRef, data) {
+      const privateKey = keys.get(keyRef);
+      if (!privateKey) throw new Error(`Unknown keyRef: ${keyRef}`);
+      return new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, privateKey, data));
+    },
+    size: () => keys.size,
+  };
+}
+
+async function setupWithRemoteSigning(overrides: Partial<OAuthHandlersConfig["oauth"]> = {}) {
+  const { publicKey, privateKey } = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  const sign = async (data: Uint8Array) => new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, privateKey, data));
+  const dpopKeyProvider = createMemoryDpopKeyProvider();
+  const { discovery, fetchImpl } = await setupMockAs();
+
+  const config: OAuthHandlersConfig = {
+    oauth: {
+      authority: discovery.issuer,
+      clientId: "client-1",
+      clientAuthentication: { method: "private_key_jwt", sign, keyId: "k1", alg: "ES256" },
+      redirectUri: "https://app.example/auth/callback",
+      postLogoutRedirectUri: "https://app.example",
+      scope: "openid",
+      discoveryDocument: discovery,
+      dpopKeyProvider,
+      ...overrides,
+    },
+    session: { password: "b".repeat(32) },
+    defaultReturnTo: "/",
+    fetchImpl,
+  };
+
+  return { config, fetchImpl, dpopKeyProvider, clientAssertionPublicKey: publicKey };
 }
 
 /** Drives login -> callback and returns the resulting session Set-Cookie. */
@@ -615,6 +661,54 @@ describe("concurrent refresh coordination", () => {
     expect(sessionResponse.status).toBe(200);
     expect(authResult?.header).toBeTruthy();
     expect(refreshCallsTo(config, fetchImpl)).toHaveLength(1);
+  });
+});
+
+describe("remote client-assertion signer + remote DPoP key provider", () => {
+  it("completes login -> callback -> session with a remote signer and remote DPoP keys, both verifiable", async () => {
+    const { config, dpopKeyProvider, clientAssertionPublicKey } = await setupWithRemoteSigning();
+    const { callbackResponse } = await loginAndCallback(config);
+    expect(callbackResponse.status).toBe(302);
+    expect(dpopKeyProvider.size()).toBe(1);
+
+    const assertion = extractLastTokenParams(config);
+    const clientAssertionJwt = new URLSearchParams(assertion).get("client_assertion")!;
+    const jwk = await crypto.subtle.exportKey("jwk", clientAssertionPublicKey);
+    const { verifyJwt } = await import("@oauth-spa-kit/core");
+    const { payload } = await verifyJwt({
+      token: clientAssertionJwt,
+      jwks: { keys: [{ ...jwk, kid: "k1" }] },
+      expectedIssuer: "client-1",
+      expectedAudience: config.oauth.discoveryDocument!.issuer,
+    });
+    expect(payload.sub).toBe("client-1");
+
+    const sessionCookie = callbackResponse.headers.getSetCookie().find((c) => c.startsWith("__session="))!;
+    const session = createSessionHandler(config);
+    const response = await session(requestWithCookies("https://app.example/auth/session", sessionCookie));
+    expect(response.status).toBe(200);
+    expect((await response.json()).user).toMatchObject({ sub: "user-1" });
+  });
+
+  it("reuses the same remote DPoP key across a refresh, not minting a new one", async () => {
+    const { config, fetchImpl, dpopKeyProvider } = await setupWithRemoteSigning();
+    const { callbackResponse } = await loginAndCallback(config);
+    expect(dpopKeyProvider.size()).toBe(1);
+    const sessionCookie = callbackResponse.headers.getSetCookie().find((c) => c.startsWith("__session="))!;
+
+    const { readSession, writeSessionHeader } = await import("../src/session");
+    const stored = (await readSession(requestWithCookies("https://app.example", sessionCookie), config.session))!;
+    stored.tokens.expiresAt = Date.now() - 1000;
+    const expiredSessionCookie = await writeSessionHeader(stored, config.session);
+
+    const session = createSessionHandler({ ...config, refreshThresholdSeconds: 999_999 });
+    const response = await session(requestWithCookies("https://app.example/auth/session", expiredSessionCookie));
+    expect(response.status).toBe(200);
+    expect(dpopKeyProvider.size()).toBe(1);
+
+    const tokenEndpoint = config.oauth.discoveryDocument!.token_endpoint;
+    const tokenCalls = (fetchImpl.mock.calls as FetchCall[]).filter(([url]) => url === tokenEndpoint);
+    expect(tokenCalls).toHaveLength(2);
   });
 });
 
