@@ -569,6 +569,55 @@ describe("getAuthorizationHeader", () => {
   });
 });
 
+describe("concurrent refresh coordination", () => {
+  function refreshCallsTo(config: OAuthHandlersConfig, fetchImpl: ReturnType<typeof vi.fn>) {
+    const tokenEndpoint = config.oauth.discoveryDocument!.token_endpoint;
+    return (fetchImpl.mock.calls as FetchCall[]).filter(([url, init]) => {
+      if (url !== tokenEndpoint) return false;
+      return new URLSearchParams(init.body as string).get("grant_type") === "refresh_token";
+    });
+  }
+
+  it("collapses concurrent getAuthorizationHeader calls sharing one cookie into a single token-endpoint refresh", async () => {
+    const { config, fetchImpl } = await setup();
+    const { writeSessionHeader } = await import("../src/session");
+    const setCookie = await writeSessionHeader(
+      { tokens: { accessToken: "at-old", tokenType: "DPoP", expiresAt: Date.now() - 1000, refreshToken: "rt-1" }, user: { sub: "u1" } },
+      config.session,
+    );
+    const raceConfig = { ...config, refreshThresholdSeconds: 999_999 };
+
+    const [first, second] = await Promise.all([
+      getAuthorizationHeader(requestWithCookies("https://app.example/api/a", setCookie), raceConfig),
+      getAuthorizationHeader(requestWithCookies("https://app.example/api/b", setCookie), raceConfig),
+    ]);
+
+    expect(first?.header).toBe(second?.header);
+    expect(first?.setCookie).toBe(second?.setCookie);
+    expect(refreshCallsTo(config, fetchImpl)).toHaveLength(1);
+  });
+
+  it("coordinates a getAuthorizationHeader call against a concurrent createSessionHandler call for the same cookie", async () => {
+    const { config, fetchImpl } = await setup();
+    const { writeSessionHeader } = await import("../src/session");
+    const setCookie = await writeSessionHeader(
+      { tokens: { accessToken: "at-old", tokenType: "DPoP", expiresAt: Date.now() - 1000, refreshToken: "rt-1" }, user: { sub: "u1" } },
+      config.session,
+    );
+    const raceConfig = { ...config, refreshThresholdSeconds: 999_999 };
+    const session = createSessionHandler(raceConfig);
+
+    const [sessionResponse, authResult] = await Promise.all([
+      session(requestWithCookies("https://app.example/auth/session", setCookie)),
+      getAuthorizationHeader(requestWithCookies("https://app.example/api/a", setCookie), raceConfig),
+    ]);
+
+    expect(sessionResponse.status).toBe(200);
+    expect(authResult?.header).toBeTruthy();
+    expect(refreshCallsTo(config, fetchImpl)).toHaveLength(1);
+  });
+});
+
 describe("getUserInfo", () => {
   it("returns the AS's userinfo claims for the current session, unmapped", async () => {
     const { config } = await setup();
