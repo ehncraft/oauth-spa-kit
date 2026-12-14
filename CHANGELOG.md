@@ -1,3 +1,10 @@
+## [2.8.1](https://github.com/ehncraft/oauth-spa-kit/compare/v2.8.0...v2.8.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **server:** coordinate concurrent session refreshes sharing one cookie ([#42](https://github.com/ehncraft/oauth-spa-kit/issues/42)) ([b808044](https://github.com/ehncraft/oauth-spa-kit/commit/b80804494ed7946fdcf25be447d7c504aa60e539)), closes [#41](https://github.com/ehncraft/oauth-spa-kit/issues/41)
+
 # [2.8.0](https://github.com/ehncraft/oauth-spa-kit/compare/v2.7.2...v2.8.0) (2026-11-23)
 
 
