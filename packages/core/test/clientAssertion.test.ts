@@ -42,6 +42,32 @@ describe("buildClientAssertionParams", () => {
     expect(header.kid).toBe("k1"); // still overridable/extendable, not clobbered by the default
   });
 
+  it("builds a valid assertion via a remote signer instead of a raw CryptoKey", async () => {
+    const { publicKey, privateKey } = await crypto.subtle.generateKey(
+      { name: "ECDSA", namedCurve: "P-256" },
+      true,
+      ["sign", "verify"],
+    );
+    const remoteSign = async (data: Uint8Array) =>
+      new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, privateKey, data));
+
+    const params = await buildClientAssertionParams(
+      "client-1",
+      { method: "private_key_jwt", sign: remoteSign, keyId: "k1", alg: "ES256" },
+      "https://as.example/token",
+    );
+
+    const jwk = await crypto.subtle.exportKey("jwk", publicKey);
+    const jwks: Jwks = { keys: [{ ...jwk, kid: "k1" }] };
+    const { payload } = await verifyJwt({
+      token: params.client_assertion,
+      jwks,
+      expectedIssuer: "client-1",
+      expectedAudience: "https://as.example/token",
+    });
+    expect(payload.sub).toBe("client-1");
+  });
+
   it("defaults to a short (<=60s) assertion lifetime", async () => {
     const { privateKey } = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
     const params = await buildClientAssertionParams(

@@ -3,25 +3,21 @@ import { defu } from "defu";
 import type { OAuthClientConfig, JwtAlgorithm } from "@oauth-spa-kit/core";
 import type { SessionConfig } from "@oauth-spa-kit/server";
 
-/**
- * Same shape as `@oauth-spa-kit/core`'s `ClientAuthentication`, except the
- * private key is a plain JWK instead of a live `CryptoKey`. This config
- * goes through Nuxt's `runtimeConfig`, which only round-trips
- * JSON-serializable values -- a `CryptoKey` doesn't survive Nitro's build
- * pipeline intact. The server routes import it into a real `CryptoKey` on
- * first use instead; see `runtime/server/utils/config.ts`.
- */
-export interface ModuleClientAuthentication {
+interface ModuleClientAuthenticationCommon {
   method: "private_key_jwt";
-  privateKeyJwk: JsonWebKey;
   keyId?: string;
   alg?: JwtAlgorithm;
   assertionLifetimeSeconds?: number;
 }
 
+export type ModuleClientAuthentication =
+  | (ModuleClientAuthenticationCommon & { privateKeyJwk: JsonWebKey })
+  | (ModuleClientAuthenticationCommon & { signerName: string });
+
 export interface ModuleOptions {
-  oauth: Omit<OAuthClientConfig, "clientAuthentication" | "redirectUri"> & {
+  oauth: Omit<OAuthClientConfig, "clientAuthentication" | "redirectUri" | "dpopKeyProvider"> & {
     clientAuthentication: ModuleClientAuthentication;
+    dpopKeyProviderName?: string;
     /**
      * Defaults to `${requestOrigin}/auth/callback`, derived per-request from
      * the incoming Host header (X-Forwarded-Host-aware) -- a BFF app is only
@@ -140,6 +136,8 @@ export default defineNuxtModule<ModuleOptions>({
     addServerImports([
       { name: "resolveHandlersConfig", from: resolver.resolve("./runtime/server/utils/config") },
       { name: "resolveAuthzenConfig", from: resolver.resolve("./runtime/server/utils/config") },
+      { name: "registerClientAssertionSigner", from: resolver.resolve("./runtime/server/utils/signerRegistry") },
+      { name: "registerDpopKeyProvider", from: resolver.resolve("./runtime/server/utils/signerRegistry") },
     ]);
   },
 });

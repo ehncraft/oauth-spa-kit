@@ -181,6 +181,10 @@ the BFF pattern there's no need for it: renewal is a same-origin
   see `verifyIdToken` in `packages/server/src/handlers.ts`.
 - **Cross-tab logout sync via `BroadcastChannel`**, not the
   `localStorage` key-and-storage-event trick.
+- **Pluggable remote signing** for both the client-assertion key and DPoP's
+  per-session key pair -- bring your own Vault/KMS/HSM `sign` callback
+  instead of holding a `CryptoKey` in this process; see `packages/server`'s
+  and `packages/nuxt`'s READMEs.
 
 ## Status
 
@@ -188,10 +192,12 @@ Published on npm under the [`@oauth-spa-kit`](https://www.npmjs.com/org/oauth-sp
 scope. The full pipeline has actually been run, not just eyeballed:
 `pnpm install`, `pnpm build`/`typecheck` across all 4 packages
 (`nuxt` via its real build tool, `nuxt-module-build`), and `pnpm test` --
-**78 passing tests** across `core` and `server` (PKCE against the RFC 7636
-test vector, JWT sign/verify for both algorithms, DPoP proof structure +
-nonce retry + key export/import round-trips, PAR, client assertions, and a
-full login -> PAR -> callback -> JWKS-verified session -> refresh -> logout
+**160 passing tests** across `core` and `server` (PKCE against the RFC 7636
+test vector, JWT sign/verify for both algorithms and both a local `CryptoKey`
+and a remote `sign` callback, DPoP proof structure + nonce retry + key
+export/import round-trips for both local and remote `DpopKeyProvider`-backed
+keys, PAR, client assertions, concurrent-refresh coordination, and a full
+login -> PAR -> callback -> JWKS-verified session -> refresh -> logout
 integration suite against a mocked authorization server in
 `packages/server/test/handlers.test.ts`).
 
