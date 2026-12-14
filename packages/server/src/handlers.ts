@@ -19,7 +19,8 @@ import {
   type OidcDiscoveryDocument,
 } from "@oauth-spa-kit/core";
 import { clearPkceStateHeader, readPkceState, writePkceStateHeader } from "./pkceState.js";
-import { clearSessionHeader, deleteStoredSession, readSession, writeSessionHeader, type SessionConfig } from "./session.js";
+import { coordinateRefresh } from "./refreshCoordinator.js";
+import { clearSessionHeader, deleteStoredSession, readSession, writeSessionHeader, type SessionConfig, type StoredSession } from "./session.js";
 
 export interface OAuthHandlersConfig {
   oauth: OAuthClientConfig;
@@ -72,6 +73,31 @@ async function verifyIdToken(
     expectedNonce,
   });
   return payload as AuthenticatedUser;
+}
+
+interface RefreshResult {
+  session: StoredSession;
+  setCookie: string;
+}
+
+async function refreshStoredSession(
+  session: StoredSession,
+  refreshToken: string,
+  request: Request,
+  config: OAuthHandlersConfig,
+): Promise<RefreshResult> {
+  const discovery = await resolveDiscovery(config);
+  const dpopKeyPair = session.dpopKeyPair ? await importDpopKeyPair(session.dpopKeyPair) : undefined;
+  session.tokens = await exchangeRefreshToken({
+    config: config.oauth,
+    tokenEndpoint: discovery.token_endpoint,
+    assertionAudience: discovery.issuer,
+    refreshToken,
+    dpopKeyPair,
+    fetchImpl: config.fetchImpl,
+  });
+  const setCookie = await writeSessionHeader(session, config.session, request);
+  return { session, setCookie };
 }
 
 export function createLoginHandler(config: OAuthHandlersConfig) {
@@ -254,24 +280,17 @@ export function createSessionHandler(config: OAuthHandlersConfig) {
     }
 
     try {
-      const discovery = await resolveDiscovery(config);
-      const dpopKeyPair = session.dpopKeyPair ? await importDpopKeyPair(session.dpopKeyPair) : undefined;
-      session.tokens = await exchangeRefreshToken({
-        config: config.oauth,
-        tokenEndpoint: discovery.token_endpoint,
-        assertionAudience: discovery.issuer,
-        refreshToken: session.tokens.refreshToken,
-        dpopKeyPair,
-        fetchImpl: config.fetchImpl,
-      });
-      const setCookie = await writeSessionHeader(session, config.session, request);
-      return new Response(JSON.stringify({ user: session.user, device: session.device }), {
+      const refreshToken = session.tokens.refreshToken;
+      const { session: refreshedSession, setCookie } = await coordinateRefresh(
+        request,
+        config.session,
+        () => refreshStoredSession(session, refreshToken, request, config),
+      );
+      return new Response(JSON.stringify({ user: refreshedSession.user, device: refreshedSession.device }), {
         status: 200,
         headers: { "content-type": "application/json", "Set-Cookie": setCookie },
       });
     } catch {
-      // Refresh token invalid, rotated-and-reused, or revoked -- force a
-      // real re-login rather than silently keep serving a stale session.
       await deleteStoredSession(request, config.session);
       return new Response(JSON.stringify({ user: null }), {
         status: 401,
@@ -336,18 +355,13 @@ export async function getAuthorizationHeader(
     && session.tokens.expiresAt - Date.now() < thresholdMs;
 
   if (expiringSoon && session.tokens.refreshToken) {
-    const discovery = await resolveDiscovery(config);
-    const dpopKeyPair = session.dpopKeyPair ? await importDpopKeyPair(session.dpopKeyPair) : undefined;
-    session.tokens = await exchangeRefreshToken({
-      config: config.oauth,
-      tokenEndpoint: discovery.token_endpoint,
-      assertionAudience: discovery.issuer,
-      refreshToken: session.tokens.refreshToken,
-      dpopKeyPair,
-      fetchImpl: config.fetchImpl,
-    });
-    const setCookie = await writeSessionHeader(session, config.session, request);
-    return { header: `${session.tokens.tokenType} ${session.tokens.accessToken}`, setCookie };
+    const refreshToken = session.tokens.refreshToken;
+    const { session: refreshedSession, setCookie } = await coordinateRefresh(
+      request,
+      config.session,
+      () => refreshStoredSession(session, refreshToken, request, config),
+    );
+    return { header: `${refreshedSession.tokens.tokenType} ${refreshedSession.tokens.accessToken}`, setCookie };
   }
 
   return { header: `${session.tokens.tokenType} ${session.tokens.accessToken}` };
